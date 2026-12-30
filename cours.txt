@@ -1,0 +1,390 @@
+@part Décrire | Des repères, et rien que des repères.
+# robot | Le robot | Des corps, des axes, un outil
+lead: Un bras de robot est une chaîne de barres et de charnières. Pour le modéliser, on oublie sa couleur et sa forme. On ne garde que ses axes.
+but: Reconnaître les architectures et compter les degrés de liberté.
+prep: Sinus et cosinus.
+@sim hero
+Deux angles suffisent à placer le bout. Regarde aussi le bras en pointillés : il atteint **le même point** avec le coude de l'autre côté. Cette ambiguïté reviendra tout au long du cours.
+## Le vocabulaire
+@table Mot | Sens
+Corps | Une pièce rigide, numérotée de 0 (le socle) à $n$
+Articulation rotoïde R | Une charnière : un angle varie
+Articulation prismatique P | Une glissière : une longueur varie
+Degré de liberté | Un mouvement indépendant
+Espace de travail | Tout ce que l'outil peut atteindre
+@end
+Un objet dans l'espace a **six** degrés de liberté : trois pour la position, trois pour l'orientation. Il faut donc au moins six axes pour poser l'outil n'importe où et n'importe comment. Avec sept, le bras peut bouger le coude sans bouger la main.
+@table Architecture | Axes | Usage
+Cartésien | PPP | Impression 3D, grandes charges
+SCARA | RRPR | Assemblage vertical, très rapide
+Anthropomorphe | RRR + poignet RRR | Soudure, peinture
+Parallèle (Delta) | Plusieurs bras vers un seul plateau | Tri à grande vitesse
+@end
+## Quatre modèles, quatre questions
+@flow Géométrique direct::angles vers position | Géométrique inverse::position vers angles | Cinématique::vitesses, par le jacobien | Dynamique::couples et mouvements
+? Un bras 6 axes sur un rail. Combien de degrés de liberté ? | 7.
+? Un SCARA peut-il visser en biais ? | Non : son outil reste vertical. Il a 4 degrés de liberté.
+# rotations | Les rotations | Tourner sans se tromper
+lead: Tourne un livre d'un quart de tour vers la droite, puis vers toi. Recommence dans l'autre ordre. Il ne finit pas dans la même position.
+but: Écrire une matrice de rotation et choisir une représentation.
+prep: Produit de matrices.
+= R_z(\theta) = \begin{pmatrix}\cos\theta & -\sin\theta & 0\\ \sin\theta & \cos\theta & 0\\ 0&0&1\end{pmatrix}
+**Lis-la par colonnes** : chaque colonne est un axe du repère tourné, écrit dans le repère de départ. C'est la clé pour vérifier une matrice sans calcul.
+- Colonnes de longueur 1, perpendiculaires entre elles, déterminant +1.
+- L'inverse est la **transposée** : $R^{-1} = R^T$. Aucun calcul.
+- On multiplie **à droite** pour tourner autour des axes du repère qui bouge, **à gauche** pour les axes fixes.
+@code 01_rotations.py
+@table Représentation | Nombres | Avantage | Défaut
+Matrice | 9 | Se multiplie directement | Redondante
+Roulis, tangage, lacet | 3 | Lisible | Bloque à 90° de tangage
+Axe et angle | 4 | Intuitif | Ambigu à 0 et 180°
+Quaternion | 4 | Pas de blocage, interpolation douce | Illisible
+@end
+> **Le blocage de cardan** : à 90° de tangage, roulis et lacet tournent autour du même axe. Des angles différents donnent la même orientation, et l'inverse n'est plus unique. ROS 2 utilise des quaternions pour cette raison, dans l'ordre $x, y, z, w$.
+? La matrice de colonnes $(0,1,0)$, $(-1,0,0)$, $(0,0,1)$ est quelle rotation ? | L'axe $x$ est devenu $y$ : $+90°$ autour de $z$.
+? Colonnes $(1,0,0)$, $(0,1,0)$, $(0,0,-1)$ : une rotation ? | Non : déterminant −1. C'est un miroir.
+# homogenes | Matrices homogènes | Tourner et déplacer d'un coup
+lead: Une rotation, une translation, une autre rotation… Une seule astuce transforme toute cette chaîne en produit de matrices.
+but: Composer et inverser des changements de repère.
+prep: Les rotations.
+= {}^{A}T_{B} = \begin{pmatrix} R & p\\ 0\;0\;0 & 1\end{pmatrix}
+Elle se lit : « le repère B, vu depuis A ». $R$ donne ses axes, $p$ son origine.
+= {}^{A}T_{C} = {}^{A}T_{B}\;{}^{B}T_{C} \qquad T^{-1} = \begin{pmatrix} R^T & -R^T p\\ 0 & 1\end{pmatrix}
+Les lettres du milieu se simplifient, comme dans une fraction. **Si elles ne correspondent pas, le produit est faux.** Cette règle évite la moitié des erreurs.
+@snippet Une caméra voit une pièce : où est-elle pour le robot ?
+base_T_piece = base_T_camera @ camera_T_piece        # la caméra est fixe dans l'atelier
+base_T_piece = base_T_main @ main_T_camera @ camera_T_piece      # la caméra est sur la main
+@end
+Trouver `main_T_camera` avec précision s'appelle l'étalonnage main-œil.
+? $T$ : rotation de 90° autour de $z$, puis $p = (1, 2, 0)$. Où va le point $(1, 0, 0)$ de B ? | La rotation donne $(0, 1, 0)$. Plus $p$ : $(1, 3, 0)$.
+? On connaît ${}^{0}T_{1}$ et ${}^{0}T_{2}$. Comment obtenir ${}^{1}T_{2}$ ? | $({}^{0}T_{1})^{-1}\;{}^{0}T_{2}$.
+@part La convention DH | Placer les repères sans hésiter.
+# dh | Les quatre paramètres | L'idée de Denavit et Hartenberg
+lead: Pour passer d'un repère à l'autre, il faut six nombres. En plaçant les repères intelligemment, quatre suffisent. Toute la méthode est dans ce « intelligemment ».
+but: Comprendre chaque paramètre et les cinq règles de placement.
+prep: Matrices homogènes.
+@sim dh
+Fais varier **un seul** curseur à la fois. Les deux premiers mouvements se font sur l'axe $z$ de départ, les deux derniers sur le nouvel axe $x$.
+@table Paramètre | Mouvement | Question à se poser
+$\theta_i$ | Tourner autour de $z_{i-1}$ | De combien tourner $x_{i-1}$ pour l'aligner avec $x_i$ ?
+$d_i$ | Glisser le long de $z_{i-1}$ | De combien monter pour croiser $x_i$ ?
+$a_i$ | Glisser le long de $x_i$ | Quelle distance entre les deux axes $z$ ?
+$\alpha_i$ | Tourner autour de $x_i$ | De combien tourner $z_{i-1}$ pour l'aligner avec $z_i$ ?
+@end
+Pour une articulation **rotoïde**, $\theta$ est la variable. Pour une **prismatique**, c'est $d$. Les trois autres sont des constantes de fabrication.
+## La méthode, en cinq gestes
+- **1. Les axes $z$.** Trace $z_{i-1}$ le long de l'axe de l'articulation $i$. Attention au décalage : l'articulation 1 tourne autour de $z_0$.
+- **2. Les axes $x$.** $x_i$ suit la perpendiculaire commune entre $z_{i-1}$ et $z_i$, en allant de l'un vers l'autre.
+- **3. Les origines.** $O_i$ est au croisement de $x_i$ et de $z_i$.
+- **4. Les axes $y$.** Ils complètent le repère direct. On ne s'en sert presque jamais.
+- **5. La table.** Une ligne par articulation, dans l'ordre $\theta, d, a, \alpha$.
+## Les cas particuliers
+@table Situation | Que faire
+$z$ parallèles | Une infinité de perpendiculaires : choisis celle qui donne $d = 0$
+$z$ qui se croisent | $a = 0$, $x_i$ est perpendiculaire aux deux
+$z$ confondus | $a = 0$, $\alpha = 0$, choisis $x_i$ pour que $\theta = 0$ au repos
+Dernier repère | $z_n$ dans l'axe de l'outil, $x_n$ perpendiculaire à $z_{n-1}$
+@end
+= {}^{i-1}T_i = \begin{pmatrix}\cos\theta & -\sin\theta\cos\alpha & \sin\theta\sin\alpha & a\cos\theta\\ \sin\theta & \cos\theta\cos\alpha & -\cos\theta\sin\alpha & a\sin\theta\\ 0 & \sin\alpha & \cos\alpha & d\\ 0&0&0&1\end{pmatrix}
+> Deux personnes peuvent trouver deux tables différentes, et toutes les deux justes : le sens des $z$ est libre. Ce qui doit être identique, c'est la **position finale**.
+? Deux axes $z$ perpendiculaires qui se croisent. $a$ et $\alpha$ ? | $a = 0$, $\alpha = \pm90°$.
+? $a$ peut-il être négatif ? | Oui, si $x_i$ est orienté à l'envers. Mais on l'évite en l'orientant de $z_{i-1}$ vers $z_i$.
+# exemples | Exemples guidés | Trois robots, trois tables
+lead: La méthode ne s'apprend qu'en la répétant. Voici trois robots, du plus simple au plus piégeux. Fais-les au crayon, puis ouvre la réponse.
+but: Remplir une table DH seul, et la vérifier.
+prep: Les quatre paramètres.
+## Robot 1 : le bras plan
+Deux charnières verticales, deux barres horizontales de 0,4 et 0,3 m.
+- Les deux $z$ sont parallèles, vers le haut. Donc $\alpha = 0$ partout.
+- La distance entre axes est la longueur de la barre. Donc $a_1 = 0{,}4$, $a_2 = 0{,}3$.
+- Tout est dans le même plan : $d = 0$.
+@table Axe | $\theta$ | $d$ | $a$ | $\alpha$
+1 | $q_1$ | 0 | 0,4 | 0
+2 | $q_2$ | 0 | 0,3 | 0
+@end
+= x = L_1\cos q_1 + L_2\cos(q_1+q_2) \qquad y = L_1\sin q_1 + L_2\sin(q_1+q_2)
+## Robot 2 : le SCARA
+Même départ, mais l'outil descend. On retourne donc $z_2$ vers le **bas** : la descente sera un nombre positif.
+@table Axe | $\theta$ | $d$ | $a$ | $\alpha$
+1 | $q_1$ | 0,35 | 0,25 | 0
+2 | $q_2$ | 0 | 0,20 | 180°
+3 (glissière) | 0 | $q_3$ | 0 | 0
+4 | $q_4$ | 0 | 0 | 0
+@end
+## Robot 3 : base tournante, épaule, coude
+Ici, $z_0$ est vertical, et les deux suivants sont horizontaux.
+- De $z_0$ à $z_1$ : les axes se croisent à la hauteur de l'épaule. Donc $a_1 = 0$, $d_1 = 0{,}3$, $\alpha_1 = 90°$.
+- De $z_1$ à $z_2$ : parallèles, distants de la longueur du bras.
+@table Axe | $\theta$ | $d$ | $a$ | $\alpha$
+1 | $q_1$ | 0,30 | 0 | 90°
+2 | $q_2$ | 0 | 0,40 | 0
+3 | $q_3$ | 0 | 0,35 | 0
+@end
+@code 02_dh.py
+## Comment vérifier sans ordinateur
+Mets tous les angles à zéro et dessine le bras. Puis un seul à 90°. Si la position calculée ne correspond pas au dessin dans ces deux cas, la table est fausse. **Trois minutes, et tu es sûr de ta copie.**
+? Robot 3, tous les angles à zéro : où est le bout ? | Bras à l'horizontale : $(0{,}75 ; 0 ; 0{,}3)$.
+? Exercice : un robot RP, une base qui tourne puis une glissière horizontale. Table ? | $z_1$ horizontal, donc $\alpha_1 = 90°$, et un décalage $\theta_1 = q_1 + 90°$ si l'on veut sortir selon $x_0$ au repos. Ligne 1 : $q_1 + 90°$, $h$, 0, 90°. Ligne 2 : 0, $q_2$, 0, 0. Bout en $(q_2\cos q_1 ; q_2\sin q_1 ; h)$.
+? Exercice : le poignet sphérique, trois axes qui se croisent en un point. | $a = 0$ partout, $d = 0$ sauf pour l'outil, $\alpha = 90°, -90°, 0$.
+# modifiee | L'autre convention | Classique ou modifiée ?
+lead: Deux livres, le même robot, deux tables différentes. Ce n'est pas une erreur : il existe deux conventions. Les mélanger, en revanche, en est une.
+but: Reconnaître la convention d'un document et passer de l'une à l'autre.
+prep: Les quatre paramètres.
+@table | Classique | Modifiée (Craig, Khalil-Kleinfinger)
+Le repère $i$ est placé | Au bout du corps $i$ | Au début du corps $i$
+L'articulation $i$ tourne autour de | $z_{i-1}$ | $z_i$
+Ordre des mouvements | $\theta, d, a, \alpha$ | $\alpha_{i-1}, a_{i-1}, \theta_i, d_i$
+@end
+= {}^{i-1}T_i = R_x(\alpha_{i-1})\;T_x(a_{i-1})\;R_z(\theta_i)\;T_z(d_i)
+Le même robot 3, en convention modifiée :
+@table Axe | $\alpha_{i-1}$ | $a_{i-1}$ | $\theta_i$ | $d_i$
+1 | 0 | 0 | $q_1$ | 0,30
+2 | 90° | 0 | $q_2$ | 0
+3 | 0 | 0,40 | $q_3$ | 0
+Outil | 0 | 0,35 | 0 | 0
+@end
+**Les colonnes $a$ et $\alpha$ ont glissé d'une ligne vers le bas.** C'est le moyen de passer de l'une à l'autre. Il faut souvent une ligne de plus pour l'outil. Le programme de la leçon précédente vérifie que les deux donnent la même position.
+> **Regarde l'en-tête des colonnes et la formule de la matrice** avant de commencer un exercice. Utilise celle de ton enseignante, et écris-la en haut de ta copie.
+Et URDF, le format de ROS 2 ? Il n'utilise **aucune** des deux : six nombres par articulation, position puis roulis, tangage, lacet. Plus long, mais sans règle de placement.
+? Dans une table, la première ligne a $\alpha = 0$ et $a = 0$, avec une colonne nommée $\alpha_{i-1}$. Convention ? | Modifiée.
+? Peut-on multiplier une matrice classique par une matrice modifiée ? | Non, les repères intermédiaires ne sont pas les mêmes.
+@part Calculer | Positions, vitesses, forces.
+# direct | Le modèle direct | Des angles à la position
+lead: Une table, une multiplication par axe, et la réponse tombe. C'est le seul modèle qui a toujours une solution, et une seule.
+but: Programmer le modèle direct et lire le résultat.
+prep: Les exemples DH.
+= {}^{0}T_n = {}^{0}T_1\;{}^{1}T_2 \cdots {}^{n-1}T_n
+@code robot.py
+Tout le reste du cours utilise ce fichier. `bras6` décrit un petit robot industriel : trois axes pour placer le poignet, trois pour l'orienter.
+Dans le résultat, la quatrième colonne donne la position. La troisième donne la direction de l'outil.
+## D'où viennent les erreurs d'un vrai robot ?
+@table Mot | Sens | Ordre de grandeur
+Répétabilité | Revenir au même endroit | 0,02 à 0,1 mm
+Exactitude | Aller au point **calculé** | 0,5 à 2 mm sans étalonnage
+@end
+La répétabilité est bien meilleure que l'exactitude : les vraies longueurs diffèrent un peu de la table. **Étalonner**, c'est mesurer des dizaines de positions et corriger les paramètres DH.
+? Une erreur de 0,1° sur l'épaule d'un bras de 1 m. Écart au bout ? | $0{,}1\times\pi/180 = 1{,}7$ mm.
+? Un robot appris à la main a-t-il besoin d'exactitude ? | Non, seulement de répétabilité. L'exactitude compte quand la position vient d'un calcul ou d'une caméra.
+# inverse | Le modèle inverse | De la position aux angles
+lead: « Va là. » L'ordre le plus naturel est le plus difficile. Il peut avoir deux solutions, huit, une infinité, ou aucune.
+but: Résoudre un bras plan à la main et connaître les deux grandes méthodes.
+prep: Le modèle direct.
+@sim inverse
+## Bras plan : la solution exacte
+Le théorème d'Al-Kashi donne le coude :
+= \cos q_2 = \frac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2}
+Si ce nombre dépasse 1, le point est **trop loin**. Sinon, $q_2 = \pm\arccos$ : coude en haut, coude en bas.
+= q_1 = \operatorname{atan2}(y, x) - \operatorname{atan2}(L_2\sin q_2,\; L_1 + L_2\cos q_2)
+> Toujours `atan2(y, x)`, jamais `atan(y/x)` : la seconde confond deux quarts du plan et divise par zéro.
+## Six axes : couper le problème en deux
+Quand les trois derniers axes se croisent, leur point de croisement ne dépend pas d'eux. C'est la méthode de **Pieper** :
+@flow 1. Reculer::centre du poignet = outil − longueur × z | 2. Bras::trois premiers axes, par la géométrie | 3. Orientation restante::R36 = R03ᵀ R | 4. Poignet::trois derniers axes
+Deux choix pour l'épaule, deux pour le coude, deux pour le poignet : **huit** solutions.
+## Quand il n'y a pas de formule
+On part d'une position et on corrige, pas à pas, avec le jacobien de la leçon suivante :
+= \Delta q = J^T\left(J J^T + \lambda^2 I\right)^{-1} e
+Le petit $\lambda$ évite les mouvements fous près des singularités.
+@code 03_inverse.py
+300 poses sur 300 pour les deux méthodes. La formule donne **toutes** les solutions, en un instant. La méthode numérique n'en donne qu'une, près du départ, mais marche pour n'importe quel robot.
+? $L_1 = L_2 = 1$, point $(1, 1)$. Solutions ? | $\cos q_2 = 0$, $q_2 = \pm90°$. Donc $(0°, 90°)$ et $(90°, -90°)$.
+? Comment choisir parmi les huit ? | Éliminer celles hors butées ou en collision, puis prendre la plus proche de la position actuelle.
+# jacobien | Le jacobien | Vitesses et efforts
+lead: Si l'épaule tourne à 10° par seconde, à quelle vitesse va la main ? Une seule matrice répond, et la même donne les couples à fournir.
+but: Construire un jacobien, trouver ses singularités, calculer un couple.
+prep: Le modèle direct.
+= \begin{pmatrix} v\\ \omega\end{pmatrix} = J(q)\,\dot q \qquad \tau = J^T F
+Chaque **colonne** est l'effet d'un axe seul :
+= J_i = \begin{pmatrix} z_{i-1} \times (p - o_{i-1})\\ z_{i-1}\end{pmatrix}\;\text{(rotoïde)} \qquad J_i = \begin{pmatrix} z_{i-1}\\ 0\end{pmatrix}\;\text{(prismatique)}
+Le modèle direct a déjà donné ces $z$ et ces origines : il n'y a rien de plus à calculer.
+@sim ellipse
+L'ellipse montre les vitesses possibles de la main dans chaque direction, pour un même effort des moteurs. Tends le bras : elle s'écrase. **Vers la base, la main ne peut plus avancer.**
+@code 04_jacobien.py
+## Les singularités
+Quand $\det J = 0$, une direction est perdue. Pour y avancer, il faudrait une vitesse infinie. À 2° du bras tendu, 10 cm/s demandent déjà 957°/s.
+@table Singularité d'un bras 6 axes | Quand
+Coude | Bras tendu
+Épaule | Poignet au-dessus de l'axe 1
+Poignet | Axes 4 et 6 alignés, $q_5 = 0$
+@end
+La dernière est la plus sournoise : elle peut arriver au milieu de l'espace de travail.
+**Le revers** : dans la direction perdue en vitesse, le bras tient une charge énorme sans effort. C'est pour cela que tu portes une valise bras tendu.
+? Déterminant du bras plan ? | $L_1 L_2 \sin q_2$ : nul à 0 et 180°.
+? Force de 10 N vers le haut au bout, bras à $(0°, 0°)$, $L = 0{,}4$ et 0,3. Couples ? | $\tau_1 = 10\times0{,}7 = 7$ N·m, $\tau_2 = 3$ N·m.
+@part Bouger | Du mouvement voulu au couple.
+# dynamique | La dynamique | Combien de couple ?
+lead: Fais le même geste deux fois plus vite : le couple d'inertie est multiplié par quatre. Et l'effort change sans cesse avec la position.
+but: Écrire les équations de Lagrange d'un bras et lire chaque terme.
+prep: Le jacobien, l'énergie cinétique.
+= \mathcal{L} = E_c - E_p \qquad \tau_i = \frac{d}{dt}\frac{\partial\mathcal L}{\partial\dot q_i} - \frac{\partial\mathcal L}{\partial q_i}
+Pour tout robot série, cela donne la même forme :
+= \tau = M(q)\,\ddot q + C(q,\dot q)\,\dot q + G(q)
+@table Terme | Nom | Il compte surtout
+$M(q)\ddot q$ | Inertie | À l'accélération
+$C(q,\dot q)\dot q$ | Coriolis et centrifuge | À grande vitesse
+$G(q)$ | Pesanteur | **Toujours**, même à l'arrêt
+@end
+## Un seul axe, à la main
+Barre de masse $m$, longueur $l$, tournant dans un plan vertical : $I = ml^2/3$.
+= \tau = \frac{ml^2}{3}\,\ddot q + mg\frac{l}{2}\cos q
+@code 05_dynamique.py
+**Comment savoir si un modèle dynamique est juste ?** On laisse tomber le bras sans frottement ni moteur. L'énergie doit rester constante. Ici, elle varie de moins d'un millionième de joule. Une erreur de signe dans Coriolis se verrait aussitôt.
+Regarde aussi l'inertie vue par l'axe 1 : 0,78 bras tendu, 0,33 bras replié. **Un régulateur réglé bras replié sera mou bras tendu.**
+La méthode de **Newton-Euler** calcule la même chose, corps par corps, bien plus vite. C'est elle que les contrôleurs utilisent, mille fois par seconde.
+? Barre de 2 kg, 0,5 m, à l'horizontale. Couple pour tenir ? | $2\times9{,}81\times0{,}25 = 4{,}9$ N·m.
+? Pourquoi $M$ est-elle toujours inversible ? | L'énergie cinétique est positive dès que quelque chose bouge.
+# trajectoire | Les trajectoires | Arriver en douceur
+lead: Donner directement la position finale au moteur, c'est lui demander une vitesse infinie. Il faut lui dire où être à chaque instant.
+but: Calculer un profil trapézoïdal et un polynôme de degré 5.
+prep: Dérivées.
+@sim profils
+@table Profil | Avantage | Défaut
+Trapèze | Le plus rapide à limites données | L'accélération saute : vibrations
+Polynôme de degré 5 | Doux aux deux bouts | Vitesse de pointe 1,875 fois la moyenne
+Courbe en S | Compromis des machines réelles | Sept morceaux à calculer
+@end
+= s(t) = 10\,u^3 - 15\,u^4 + 6\,u^5 \qquad u = t/T
+@code 06_trajectoire.py
+## Dans quel espace ?
+- **Articulaire** : chaque axe suit son profil. Rapide, sans singularité, mais la main décrit une courbe : ici, 113 mm d'écart avec la droite.
+- **Cartésien** : la main suit une vraie droite. Nécessaire pour souder ou coller. Il faut le modèle inverse à chaque instant, et surveiller vitesses et singularités.
+> Pour contourner un obstacle, la trajectoire articulaire est imprévisible à l'œil. Vérifie toujours en simulation, et laisse une marge.
+? 60°, 120°/s, 400°/s². Durée du trapèze ? | $t_a = 0{,}3$ s. $T = 60/120 + 0{,}3 = 0{,}8$ s.
+? Déplacement trop court pour atteindre la vitesse maximale ? | Profil en triangle : $T = 2\sqrt{D/a}$.
+# commande | La commande | Suivre la consigne
+lead: Le modèle est juste, la trajectoire est belle. Reste à faire bouger des moteurs réels, avec une charge que personne n'a pesée.
+but: Choisir entre PID, compensation de pesanteur et couple calculé.
+prep: La dynamique. Le module Théorie de commande.
+@table Loi | Formule | Il faut connaître
+PD | $K_p e + K_d \dot e$ | Rien
+PD et pesanteur | $+\; G(q)$ | Les masses
+Couple calculé | $M(\ddot q_d + K_p e + K_d \dot e) + C\dot q + G$ | Tout le modèle
+@end
+La dernière **annule** la dynamique. Il reste une équation simple, la même pour tous les axes et toutes les positions :
+= \ddot e + K_d\,\dot e + K_p\,e = 0 \qquad K_d = 2\sqrt{K_p}
+Avec $K_p = 400$ et $K_d = 40$, chaque axe se comporte comme un ressort bien amorti.
+Le projet 2 compare ces lois sur le même mouvement.
+## Et le contact ?
+Pour polir ou assembler, contrôler la position ne suffit pas : un millimètre d'erreur contre un mur rigide donne des centaines de newtons. La commande en **impédance** règle le rapport entre l'écart et la force, comme un ressort que l'on choisit. Les robots collaboratifs s'en servent partout.
+? Robots à grands réducteurs (1/100) : pourquoi un simple PID par axe marche-t-il souvent ? | L'inertie du bras, vue du moteur, est divisée par $100^2$. Le moteur ne sent presque que lui-même.
+? $K_p = 100$. Quel $K_d$ pour un amortissement critique ? | 20.
+@part Concevoir | Du cahier des charges aux moteurs.
+# conception | Concevoir un bras | Masse, raideur, moteurs
+lead: Chaque gramme placé au bout du bras se paie en couple à l'épaule. La conception d'un robot est une chasse au poids, menée depuis le bout.
+but: Choisir une architecture, un moteur et un réducteur.
+prep: La dynamique.
+@flow Cahier des charges::charge, zone, cadence, précision | Architecture::nombre et type d'axes | Longueurs::couvrir la zone sans singularité | Dynamique::couples et vitesses | Moteurs::du poignet vers l'épaule | Vérifier::et recommencer
+**Du poignet vers l'épaule** : le moteur du poignet est une charge pour celui du coude, qui en est une pour l'épaule. On commence par le bout.
+## Choisir un moteur et son réducteur
+= C_{moteur} = \frac{C_{axe}}{n\,\eta} \qquad \omega_{moteur} = n\,\omega_{axe}
+Trois contrôles, tous nécessaires :
+- Le couple **efficace** reste sous le couple nominal : le moteur ne chauffe pas.
+- Le couple de **pointe** reste sous le maximum.
+- La vitesse tient dans la limite.
+@table Réducteur | Jeu | Rendement | Usage
+Planétaire | 3 à 10 minutes d'angle | 90 à 97 % | Général
+Harmonique | Presque nul | 65 à 85 % | Poignets, robots collaboratifs
+Cycloïdal | Moins d'une minute | 80 à 90 % | Épaules, fortes charges
+Courroie | Faible | 95 % | Léger, un peu élastique
+@end
+## La raideur
+Une barre fléchit : $f = FL^3/(3EI)$. Doubler la longueur multiplie la flèche par **huit**. À masse égale, un **tube** est bien plus raide qu'une barre pleine.
+> **Sécurité** : un bras capable de porter 5 kg peut casser une main. Prévois des butées, un frein sur les axes qui tombent, un arrêt d'urgence câblé, et une vitesse réduite pendant la mise au point.
+? Axe : 20 N·m efficaces, 60 tr/min. Réducteur 50, rendement 0,8. Moteur ? | $20/50/0{,}8 = 0{,}5$ N·m et 3000 tr/min.
+? Pourquoi placer les moteurs du poignet près du coude, avec des arbres ou des courroies ? | Leur poids agit alors avec un bras de levier plus court.
+@part Projets | Trois problèmes complets.
+# projet1 | Cordon de soudure | Projet 1 : suivre un cordon
+lead: Une droite, un coin, une droite. Vitesse constante, torche inclinée. Avant de lancer le robot, on vérifie tout : butées, vitesses, singularités.
+but: Planifier une trajectoire cartésienne et choisir où poser la pièce.
+prep: Le modèle inverse, les trajectoires.
+## La méthode
+On calcule la pose tous les 10 ms, puis ses huit solutions. À chaque pas, on garde la plus proche de la précédente : **le bras ne doit jamais changer de configuration en route**. Un poignet qui se retourne à mi-cordon, c'est un tour complet en un instant.
+@code projet1_soudure.py
+## Ce que montre l'essai
+- Sur huit configurations continues, **deux seulement** respectent les butées. La plus confortable du point de vue des singularités est justement interdite.
+- La meilleure place n'est pas celle que l'on croit. À 40 cm, le poignet passe près de sa singularité et travaille quatre fois plus vite qu'à 12 cm.
+- Entre deux points, les axes peuvent s'interpoler seuls : l'écart ne dépasse pas un micromètre.
+> On déplace la pièce de quelques centimètres dans le programme, pas sur la machine. C'est toute la valeur de la simulation hors ligne.
+? Que faire si aucune configuration ne passe ? | Déplacer ou tourner la pièce, changer l'inclinaison de la torche, ou exploiter la rotation libre autour de l'axe de la torche.
+? À toi : ajoute un balayage de ±2 mm en travers du cordon. | Ajoute un décalage sinusoïdal perpendiculaire au cap, dans `pose`.
+# projet2 | Commande d'un bras | Projet 2 : quatre lois, un seul mouvement
+lead: Un grand geste en six dixièmes de seconde. Même bras, mêmes limites de couple, quatre façons de le commander.
+but: Mesurer ce qu'apporte chaque terme du modèle.
+prep: La dynamique, la commande.
+@code projet2_commande.py
+## Lire le tableau
+- **PD** : 17° de retard, et 2,6° d'erreur à l'arrêt, à cause du poids.
+- **PID** : l'intégrale efface peu à peu l'erreur finale, mais ne fait presque rien pendant le mouvement.
+- **PD et pesanteur** : l'erreur finale disparaît d'un coup. **Une seule ligne de modèle vaut mieux que l'intégrale.**
+- **Couple calculé** : 0,08°. Deux cents fois mieux que le PD.
+Et les couples de pointe ? Ils sont **plus bas**. Bien commander ne demande pas plus d'effort, mais le bon effort au bon moment.
+## La seconde colonne
+Avec un kilo non prévu, le couple calculé perd presque tout son avantage : 19°. **Un modèle faux ne vaut guère mieux que pas de modèle.** Le PID, lui, dépasse largement. En pesant la charge avant le geste, on retrouve 2,3°. Ce qui reste vient du moteur de l'épaule, qui touche sa limite de 60 N·m.
+? Comment peser la charge ? | Immobiliser le bras à l'horizontale et mesurer le couple : la différence avec le modèle à vide donne la masse.
+? Que gagnerait un PD à gains dix fois plus grands ? | Moins de retard, mais du bruit amplifié, et des vibrations dues à la souplesse du bras.
+# projet3 | Concevoir un bras | Projet 3 : un bras de préhension
+lead: Une charge de 500 g, une zone de 30 × 40 cm, un mouvement en 0,7 s. Quelles longueurs, quels moteurs, quels réducteurs ?
+but: Laisser le calcul choisir, et comprendre son choix.
+prep: Concevoir un bras.
+## La méthode
+On essaie des centaines de longueurs. Pour chacune, on vérifie que la zone est couverte avec une marge avant le bras tendu, puis on simule douze mouvements entre les coins. On garde le bras qui demande le moins de couple efficace. Ensuite, on parcourt un catalogue.
+@code projet3_conception.py
+## Ce que montre l'essai
+- Le meilleur bras a deux segments presque **égaux**, ni courts ni longs. Trop court, il s'approche de sa singularité. Trop long, il porte son propre poids.
+- Un moteur de 30 W suffit à chaque axe, avec des réductions différentes. Sans réducteur, il faudrait un moteur dix fois plus gros.
+- **Le moteur du coude est aussi une charge.** S'il pèse 1,3 kg au lieu de 0,35, l'épaule doit fournir moitié plus.
+Le catalogue est inventé, avec des ordres de grandeur réalistes. Remplace-le par les fiches d'un vrai fournisseur.
+> Le calcul suppose des barres parfaitement rigides et un frottement compris dans le rendement. Ajoute 30 à 50 % de marge avant d'acheter, puis vérifie la flèche.
+? Que change une charge de 1 kg ? | Modifie `CHARGE` et relance : le couple n'augmente pas de façon proportionnelle, car le bras pèse déjà.
+? Et ensuite ? | La CAO, le modèle URDF et la simulation dans Gazebo, que ta formation ROS 2 aborde.
+@part Réviser | Pour l'examen et pour plus tard.
+# examen | Examen corrigé | Un sujet d'examen, corrigé
+lead: Un robot cylindrique. Cherche avant d'ouvrir.
+but: Enchaîner les méthodes du cours.
+prep: Toutes les leçons.
+## Le sujet
+Un robot RPP : une base tourne autour de la verticale ($q_1$), un chariot monte le long de la colonne ($q_2$), un bras horizontal sort ($q_3$). Convention DH classique.
+? 1. Directions de $z_0$, $z_1$, $z_2$ ? | $z_0$ et $z_1$ verticaux et confondus, $z_2$ horizontal, dans le sens de la sortie.
+? 2. Table DH, avec $q_1 = 0$ pour un bras vers $x_0$ ? | Ligne 1 : $q_1$, 0, 0, 0. Ligne 2 : 90°, $q_2$, 0, 90°. Ligne 3 : 0, $q_3$, 0, 0.
+? 3. Position du bout ? | $(q_3\cos q_1 ; q_3\sin q_1 ; q_2)$.
+? 4. Modèle inverse ? | $q_1 = \operatorname{atan2}(y, x)$, $q_2 = z$, $q_3 = \sqrt{x^2+y^2}$.
+? 5. Jacobien de position ? | Colonnes : $(-q_3\sin q_1, q_3\cos q_1, 0)$, $(0, 0, 1)$, $(\cos q_1, \sin q_1, 0)$.
+? 6. Singularité ? | $|\det J| = q_3$. Nul quand le bras est rentré sur l'axe.
+? 7. Espace de travail pour $q_2 \in [0{,}2 ; 1]$ et $q_3 \in [0{,}3 ; 0{,}8]$ ? | Un cylindre creux, de rayons 0,3 et 0,8 m, haut de 0,8 m.
+? 8. Une masse de 5 kg au bout. Efforts pour la tenir ? | Axe 2 : 49 N. Axes 1 et 3 : zéro, le poids est perpendiculaire à leur mouvement.
+? 9. Inertie vue par l'axe 1, bras sans masse ? | $5\,q_3^2$ : de 0,45 à 3,2 kg·m². Sept fois plus, bras sorti.
+? 10. $q_3$ passe de 0,3 à 0,8 m à 0,5 m/s et 1 m/s². Durée ? | $0{,}5/0{,}5 + 0{,}5 = 1{,}5$ s.
+# memo | Formulaire | Formulaire et glossaire
+lead: L'essentiel, sur une page.
+but: Retrouver une formule en dix secondes.
+prep: Rien.
+## Formules
+@table Sujet | Formule
+DH classique | $R_z(\theta)\,T_z(d)\,T_x(a)\,R_x(\alpha)$
+DH modifiée | $R_x(\alpha_{i-1})\,T_x(a_{i-1})\,R_z(\theta_i)\,T_z(d_i)$
+Inverse homogène | $R^T$ et $-R^T p$
+Coude | $\cos q_2 = (r^2 - L_1^2 - L_2^2)/(2L_1L_2)$
+Colonne rotoïde | $z \times (p - o)$ et $z$
+Couples statiques | $\tau = J^T F$
+Dynamique | $\tau = M\ddot q + C\dot q + G$
+Trapèze | $T = D/v + v/a$
+Moteur | $C/(n\eta)$ et $n\omega$
+@end
+## Contrôler une table DH
+@table Question | Réponse attendue
+Autant de lignes que d'axes ? | Oui
+Une seule variable par ligne ? | $\theta$ pour R, $d$ pour P
+$x_i$ coupe $z_{i-1}$ à angle droit ? | Toujours
+La position à $q = 0$ correspond au dessin ? | Obligatoire
+Convention écrite en haut ? | Oui
+@end
+## Glossaire
+@table Mot | Sens | En anglais
+Rotoïde, prismatique | Charnière, glissière | revolute, prismatic
+Modèle géométrique direct | Angles vers pose | forward kinematics
+Modèle géométrique inverse | Pose vers angles | inverse kinematics
+Pose | Position et orientation | pose
+Singularité | Direction perdue | singularity
+Répétabilité | Revenir au même point | repeatability
+Couple calculé | Commande par modèle inverse | computed torque
+Charge utile | Masse portée | payload
+@end
